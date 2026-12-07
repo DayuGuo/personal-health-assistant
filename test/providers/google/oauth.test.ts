@@ -39,8 +39,21 @@ describe('Health token isolation and refresh', () => {
     expect(((await e.TOKENS.get('health:token-bundle', 'json')) as any).accessToken).toBe('new');
     const opts = (f.mock.calls as any)[0][1];
     expect(opts.body.get('client_secret')).toBe(e.GOOGLE_CLIENT_SECRET);
+    expect(opts.body.get('scope')).toBe('https://www.googleapis.com/auth/googlehealth.sleep.readonly');
     expect(opts.headers.Authorization).toBeUndefined();
     expect(e.TOKENS.put).toHaveBeenCalledTimes(1);
+  });
+  it('leaves a newer grant intact if reauthorization finishes during refresh', async () => {
+    const env = fixture();
+    const oldBundle = await env.TOKENS.get<Record<string, unknown>>('health:token-bundle', 'json');
+    const newBundle = { ...oldBundle, accessToken: 'new-grant-access', refreshToken: 'new-grant-refresh' };
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      await env.TOKENS.put('health:token-bundle', JSON.stringify(newBundle));
+      return Response.json({ access_token: 'outdated-refresh-access', expires_in: 3600 });
+    }));
+    await expect(refreshTokens(env, 'retain')).rejects.toThrow(/authorization changed/);
+    expect(await env.TOKENS.get('health:token-bundle', 'json')).toEqual(newBundle);
+    expect(env.TOKENS.put).toHaveBeenCalledTimes(1);
   });
   it('redacts token exchange errors', async () => {
     vi.stubGlobal(

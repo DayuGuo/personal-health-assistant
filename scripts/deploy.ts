@@ -1,7 +1,7 @@
-import { checkDeploy } from './check-deploy';
+import { prepareDeploy } from './check-deploy';
 import { requireCommand, wranglerRunner } from './setup/process';
 try {
-  await checkDeploy();
+  await prepareDeploy();
   await requireCommand(wranglerRunner(), ['deploy']);
   console.log(
     '部署完成 / Deployment completed. Run pnpm run setup --check for public verification.',

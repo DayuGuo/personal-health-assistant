@@ -31,7 +31,7 @@ pnpm run setup
 
 选择中文或英文后，向导会：
 
-1. 收集本人邮箱、公开维护者名称、Worker 名称和 HTTPS 地址，不用修改源码。
+1. 收集私有 Google 登录邮箱、公开维护者名称、Worker 名称和 HTTPS 地址，可另填独立的公开联系邮箱。留空时页面不显示联系邮箱。
 2. 引导 Cloudflare 登录、选择账户，自动创建两块 KV，生成本地配置及个性化双语政策页。
 3. 核对部署目标后部署，检查 HTTPS、MCP 的授权保护与 OAuth/CIMD 元数据。
 4. 在公开页面就绪后，引导你配置 Google Cloud、Production 与两个 Web OAuth 客户端。你只需选择下载的客户端 JSON 文件，无需手写密钥文件或复制包含凭据的命令。
@@ -57,6 +57,8 @@ Google 控制台配置、发布状态核对和本人同意不能由终端替代�
 - **不安装（默认）**：只使用 dot 按需查询，无需 Apps Script 或 Drive 权限。
 - **保留现有**：向导不会访问或更改已有脚本、令牌、云盘文件或触发器。
 - **新装独立归档**：导出源文件和双语指南到 `.setup/daily-sync/`，由本人在 Apps Script 完成独立授权和安装。此选项不会自动创建触发器，也不复用健康桥的令牌。
+
+新版归档脚本只在能确认文件夹和归档文件由本人独占的情况下同步。共享或权限无法核对时会暂停。
 
 ### 继续、排错和使用
 
@@ -120,7 +122,7 @@ pnpm run setup
 
 Choose Chinese or English. The wizard:
 
-1. Collects owner email, public maintainer name, Worker name and HTTPS origin without source edits.
+1. Collects the private Google login email, public maintainer name, Worker name and HTTPS origin. A separate public contact email is optional. Leaving it blank hides the contact link.
 2. Guides Cloudflare login/account selection, creates two KV namespaces and generates local configuration and personalized bilingual policy pages.
 3. Deploys after target review; verifies HTTPS, protected MCP and OAuth/CIMD discovery.
 4. Once public pages are live, guides Google Cloud/Production and two Web OAuth clients. Select downloaded client JSON files instead of writing secret files or copying credential-bearing commands.
@@ -146,6 +148,8 @@ Version 0.4.2 adds opt-in exact CIMD and restricted dynamic-registration rules. 
 - **Disabled (default):** on-demand dot queries only; no Apps Script or Drive permissions.
 - **Keep existing:** no existing script, token, Drive file or trigger is accessed or changed.
 - **New independent archive:** export sources and a bilingual guide to `.setup/daily-sync/`, then complete separate Apps Script consent and installation yourself. This option does not automatically create triggers or reuse the bridge token.
+
+The updated archive script only syncs when it can verify that the folder and archive files are private to the owner. It pauses if they are shared or if permissions cannot be verified.
 
 ### Resume, inspect and use
 

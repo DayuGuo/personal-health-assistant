@@ -5,6 +5,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
+import { verifyGoogleOwner } from '../src/auth/security';
 import { validateScopes, type TokenBundle } from '../src/providers/google/oauth';
 import { GoogleClient } from '../src/providers/google/client';
 import { GoogleHealthProvider } from '../src/providers/google';
@@ -18,6 +19,18 @@ export const HEALTH_SCOPES = [
   'health_metrics_and_measurements',
   'sleep',
 ].map((x) => 'https://www.googleapis.com/auth/googlehealth.' + x + '.readonly');
+const AUTHORIZATION_SCOPES = ['openid', 'email', ...HEALTH_SCOPES];
+const CONSENT_SCOPES = new Set([
+  ...AUTHORIZATION_SCOPES,
+  'https://www.googleapis.com/auth/userinfo.email',
+]);
+const HEALTH_TOKEN_SCOPE = HEALTH_SCOPES.join(' ');
+const RefreshedToken = z.object({
+  access_token: z.string().min(1),
+  refresh_token: z.string().min(1).optional(),
+  expires_in: z.number().positive(),
+  scope: z.string().optional(),
+});
 export interface Probe {
   check: string;
   http: number | null;
@@ -101,9 +114,19 @@ export async function persistBundle(run: Runner, bundle: TokenBundle): Promise<v
 }
 export async function exchangeAndRefresh(
   clients: Clients,
-  code: string,
-  verifier: string,
-  redirect: string,
+  {
+    code,
+    verifier,
+    redirect,
+    nonce,
+    ownerEmail,
+  }: {
+    code: string;
+    verifier: string;
+    redirect: string;
+    nonce: string;
+    ownerEmail: string;
+  },
 ): Promise<TokenBundle> {
   async function token(body: Record<string, string>): Promise<Record<string, unknown>> {
     const r = await fetch('https://oauth2.googleapis.com/token', {
@@ -114,6 +137,7 @@ export async function exchangeAndRefresh(
         client_secret: clients.GOOGLE_CLIENT_SECRET,
         ...body,
       }),
+      redirect: 'error',
       signal: AbortSignal.timeout(30000),
     });
     if (!r.ok) throw Error('Google token request failed');
@@ -125,26 +149,36 @@ export async function exchangeAndRefresh(
     code,
     code_verifier: verifier,
   });
-  if (typeof granted.refresh_token !== 'string' || typeof granted.scope !== 'string')
+  if (
+    typeof granted.refresh_token !== 'string' ||
+    !granted.refresh_token ||
+    typeof granted.scope !== 'string'
+  )
     throw Error('Offline permission missing');
-  validateScopes(granted.scope);
-  if (HEALTH_SCOPES.some((s) => !String(granted.scope).split(/\s+/).includes(s)))
+  const consentScopes = granted.scope.split(/\s+/).filter(Boolean);
+  if (consentScopes.some((scope) => !CONSENT_SCOPES.has(scope)))
+    throw Error('Unexpected Google consent scopes');
+  if (HEALTH_SCOPES.some((scope) => !consentScopes.includes(scope)))
     throw Error('Approve all three read-only scopes');
-  const fresh = await token({ grant_type: 'refresh_token', refresh_token: granted.refresh_token });
-  const scope = typeof fresh.scope === 'string' ? fresh.scope : granted.scope;
+  if (typeof granted.id_token !== 'string') throw Error('Google owner identity was not verified');
+  await verifyGoogleOwner(granted.id_token, { clientId: clients.GOOGLE_CLIENT_ID, ownerEmail, nonce });
+  const response = RefreshedToken.safeParse(
+    await token({
+      grant_type: 'refresh_token',
+      refresh_token: granted.refresh_token,
+      scope: HEALTH_TOKEN_SCOPE,
+    }),
+  );
+  if (!response.success) throw Error('Invalid refreshed token');
+  const fresh = response.data;
+  // An omitted scope means Google issued the exact scopes requested for this refresh.
+  const scope = fresh.scope ?? HEALTH_TOKEN_SCOPE;
   validateScopes(scope);
   if (HEALTH_SCOPES.some((s) => !scope.split(/\s+/).includes(s)))
     throw Error('Refreshed token is missing a required read scope');
-  if (
-    typeof fresh.access_token !== 'string' ||
-    typeof fresh.expires_in !== 'number' ||
-    fresh.expires_in <= 0
-  )
-    throw Error('Invalid refreshed token');
   return {
     accessToken: fresh.access_token,
-    refreshToken:
-      typeof fresh.refresh_token === 'string' ? fresh.refresh_token : granted.refresh_token,
+    refreshToken: fresh.refresh_token ?? granted.refresh_token,
     expiresAt: Math.floor(Date.now() / 1000) + fresh.expires_in,
     clientId: clients.GOOGLE_CLIENT_ID,
     scope,
@@ -164,17 +198,19 @@ export function authorizeHealth(options: {
     announce = options.announce ?? console.log;
   const redirect = 'http://127.0.0.1:8787/oauth/callback';
   const state = randomBytes(32).toString('base64url'),
+    nonce = randomBytes(32).toString('base64url'),
     verifier = randomBytes(32).toString('base64url');
   const auth = new URL('https://accounts.google.com/o/oauth2/v2/auth');
   auth.search = new URLSearchParams({
     client_id: clients.GOOGLE_CLIENT_ID,
     redirect_uri: redirect,
     response_type: 'code',
-    scope: HEALTH_SCOPES.join(' '),
+    scope: AUTHORIZATION_SCOPES.join(' '),
     access_type: 'offline',
     prompt: 'consent',
     include_granted_scopes: 'false',
     state,
+    nonce,
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
     login_hint: ownerEmail,
@@ -223,12 +259,19 @@ export function authorizeHealth(options: {
         const code = url.searchParams.get('code');
         if (!code || url.searchParams.has('error')) throw Error('Consent not completed');
         stage = 'token_exchange';
-        const bundle = await exchangeAndRefresh(clients, code, verifier, redirect);
+        const bundle = await exchangeAndRefresh(clients, {
+          code,
+          verifier,
+          redirect,
+          nonce,
+          ownerEmail,
+        });
         stage = 'health_reads';
         const probes = await verifyHealth(clients, bundle);
         if (!probes.find((p) => p.check === 'health.identity')?.ok)
           throw Error('Health account is not accessible');
         stage = 'credential_storage';
+        await requireCommand(run, ['secret', 'bulk'], JSON.stringify(clients));
         await persistBundle(run, bundle);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         res.end(
@@ -244,7 +287,7 @@ export function authorizeHealth(options: {
           Error(
             'Health authorization or storage failed at ' +
               stage +
-              '. No credential values were logged. Check consent, API access and all three scopes, then resume.',
+              '. No credential values were logged. Check the Google account, email verification, and all three Health read scopes, then resume.',
           ),
         );
       }
@@ -273,7 +316,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const ownerEmail = config.match(/^OWNER_EMAIL\s*=\s*"([^"\n]+)"/m)?.[1];
     if (!ownerEmail) throw Error('OWNER_EMAIL is missing from local configuration');
     const run = wranglerRunner();
-    await requireCommand(run, ['secret', 'bulk'], JSON.stringify(clients));
     const result = await authorizeHealth({ clients, ownerEmail, run });
     result.forEach((x) => console.log(JSON.stringify(x)));
     process.exitCode = result.every((p) => p.ok) ? 0 : 1;

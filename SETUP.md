@@ -10,7 +10,7 @@
 
 ### 自动完成与本人步骤
 
-向导自动生成本地配置、创建或恢复两块 KV、渲染公开页面、部署并验证 OAuth 元数据、写入 Worker Secrets、完成本地 PKCE 回调与令牌刷新验证、测试 Health identity/steps/sleep/HRV/SpO2，最后输出 dot 连接卡。
+向导生成本地配置、创建或恢复 KV、部署公开页面并验证 OAuth 元数据。完成本地 PKCE 授权后，向导核对 Google 签名确认的邮箱，验证令牌刷新和 Health 读取，再写入 Worker Secrets 和 Health 令牌，最后输出 dot 连接卡。
 
 本人仍需：Cloudflare 登录；Google Cloud 启用 Health API 和配置同意页；核对 Production 及必要审核要求；创建两个 Web OAuth 客户端并下载 JSON；Google 授权；在 ChatGPT 创建、安装和连接插件。向导会在正确阶段显示链接和精确参数，并等待本人完成。
 
@@ -19,7 +19,7 @@
 | 客户端 | 回调 | 权限 |
 | --- | --- | --- |
 | 登录 | `https://你的主机名/login/callback` | `openid email`，仅验证维护者 |
-| Health | `http://127.0.0.1:8787/oauth/callback` | 三项 `googlehealth.*.readonly` |
+| Health | `http://127.0.0.1:8787/oauth/callback` | `openid email` 用于确认本次 Health 授权属于配置的账户，另有三项 `googlehealth.*.readonly` |
 
 Health 范围完整列表：
 
@@ -28,6 +28,8 @@ https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly
 https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly
 https://www.googleapis.com/auth/googlehealth.sleep.readonly
 ```
+
+Google 同意页会请求邮箱身份验证。只有验证通过后，向导才会换取只含三项 Health 只读权限的访问令牌。Worker 后续刷新也只请求 Health 权限。既有 Health 令牌仍可使用，首次授权和重新授权会使用新的账户核对流程。 [Google 令牌刷新文档](https://developers.google.com/identity/openid-connect/reference#refresh-token)
 
 Production 是发布状态，不等于已审核。不得绕过适用的 Google 要求。由本人核对未验证应用提示；Testing 阶段的旧授权应在 Production 后重新授权。自动刷新访问令牌不保证长期凭据永不失效。
 
@@ -73,12 +75,12 @@ Run `pnpm run setup`, optionally with `--lang zh` or `--lang en`, from the repos
 
 ### Automated and personal steps
 
-The wizard generates local configuration, creates/recovers two KV namespaces, renders policy pages, deploys and verifies OAuth metadata, uploads Worker Secrets, handles local PKCE consent, proves refresh, probes Health identity/steps/sleep/HRV/SpO2 and writes a dot connection card.
+The wizard provisions KV, deploys the public pages and verifies OAuth metadata. After local PKCE consent, it verifies Google's signed claim for the configured email, checks token refresh and Health reads, then stores secrets and the Health token and writes the dot connection card.
 
 You personally complete Cloudflare login; Google Health API/consent/Production and any required review; two Web OAuth clients and JSON downloads; Google consent; ChatGPT plugin creation, installation and connection. The wizard provides exact parameters at the appropriate stage and waits.
 
 - Login client callback: `https://YOUR_HOST/login/callback`; scopes: `openid email` only.
-- Health client callback: `http://127.0.0.1:8787/oauth/callback`; scopes: the three full Google Health read-only URLs listed above.
+- Health client callback is `http://127.0.0.1:8787/oauth/callback`. Consent includes `openid email` to verify that the Health grant belongs to the configured owner, plus the three read-only scopes above. Google Health requests use an access token limited to the Health scopes. Existing Health tokens remain supported. The owner check applies to initial authorization and reauthorization. [Google token refresh documentation](https://developers.google.com/identity/openid-connect/reference#refresh-token)
 
 Production is publishing status, not verification. Follow applicable Google requirements and review warnings yourself. Replace Testing grants after moving to Production. Automatic access-token refresh is not a guarantee of permanent authorization.
 

@@ -216,8 +216,6 @@ export async function install(options: InstallOptions): Promise<Probe[] | null> 
   let probes: Probe[] | null = null;
   if (!state.healthAuthorized || options.reauthorize) {
     const clients = await options.loadClients();
-    progress('Upload client credentials / 上传客户端凭据');
-    await requireCommand(run, ['secret', 'bulk'], JSON.stringify(clients));
     probes = await (options.authorize ?? authorizeHealth)({
       clients,
       ownerEmail: state.ownerEmail,

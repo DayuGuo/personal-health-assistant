@@ -23,11 +23,11 @@ const args = process.argv.slice(2),
   root = process.cwd();
 if (args.includes('--help')) {
   console.log(
-    'Personal Health installer / 个人健康助手安装向导\n\npnpm run setup [--lang zh|en] [--reauthorize]\npnpm run setup --check       Public HTTPS/OAuth checks only; no cloud writes\npnpm run setup --dry-run     Show the plan; no files or cloud resources changed\n\npnpm setup is a pnpm built-in. Use pnpm run setup for this project.\nRequires Node.js 24+, pnpm, macOS or Linux (Windows: WSL).\nExisting unrecognized wrangler.toml is never overwritten.\nDaily sync is optional and existing Apps Script projects are never modified.',
+    'Personal Health installer / 个人健康助手安装向导\n\npnpm run setup [--lang zh|en] [--reauthorize]\npnpm run setup --check       Public HTTPS/OAuth checks only; no cloud writes\npnpm run setup --dry-run     Show the plan; no files or cloud resources changed\n\nPUBLIC_CONTACT_EMAIL sets an optional public site contact. An empty value hides the contact link.\npnpm setup is a pnpm built-in. Use pnpm run setup for this project.\nRequires Node.js 24+, pnpm, macOS or Linux (Windows: WSL).\nExisting unrecognized wrangler.toml is never overwritten.\nDaily sync is optional and existing Apps Script projects are never modified.',
   );
 } else if (args.includes('--dry-run')) {
   console.log(
-    'PLAN ONLY / 仅预览计划\n1. Choose language, owner, public name, Worker name and HTTPS origin.\n2. Refuse unrecognized local config or an existing same-name Worker.\n3. Log in to Cloudflare, select account, create/recover two private KV namespaces.\n4. Generate local config and personalized bilingual policies; deploy after review.\n5. Guide Google setup/Production; import two Web client JSON files locally.\n6. Upload secrets; run local PKCE consent; prove refresh and five Health reads.\n7. Print ChatGPT OAuth/CIMD connection card. Dot install/consent is a browser step.\n8. Daily archive: disabled, keep existing, or export separate setup guide.\nNo cloud calls or file writes were performed.',
+    'PLAN ONLY / 仅预览计划\n1. Choose language, private login email, public name, optional public contact, Worker name and HTTPS origin.\n2. Refuse unrecognized local config or an existing same-name Worker.\n3. Log in to Cloudflare, select account, create/recover two private KV namespaces.\n4. Generate local config and personalized bilingual policies; deploy after review.\n5. Guide Google setup/Production; import two Web client JSON files locally.\n6. Upload secrets; run local PKCE consent; prove refresh and five Health reads.\n7. Print ChatGPT OAuth/CIMD connection card. Dot install/consent is a browser step.\n8. Daily archive: disabled, keep existing, or export separate setup guide.\nNo cloud calls or file writes were performed.',
   );
 } else {
   const languageArg = args[args.indexOf('--lang') + 1];
@@ -79,6 +79,7 @@ if (args.includes('--help')) {
           (state.healthVerifiedAt ?? 'not verified / 尚未验证'),
       );
     } else {
+      const configuredContact = process.env.PUBLIC_CONTACT_EMAIL;
       if (!state) {
         // Guard legacy deployments before login, generated files, or cloud calls.
         if (await exists(resolve(root, 'wrangler.toml')))
@@ -89,10 +90,16 @@ if (args.includes('--help')) {
           lang = (await ask('选择语言 zh / en', 'Language zh / en', 'zh')) === 'en' ? 'en' : 'zh';
         const installId = randomBytes(6).toString('hex');
         const ownerEmail = await ask(
-          '本人 Google 邮箱（仅此账户可连接）',
-          'Owner Google email (only this account can connect)',
+          '本人 Google 登录邮箱（私有，仅此账户可连接）',
+          'Private Google login email (only this account can connect)',
         );
         const ownerName = await ask('公开维护者名称', 'Public maintainer name');
+        const publicContactEmail =
+          configuredContact ??
+          (await ask(
+            '公开联系邮箱（可选，请用与登录不同的地址，回车跳过）',
+            'Public contact email (optional, use an address separate from login, or press Enter)',
+          ));
         const workerName = await ask(
           'Worker 名称',
           'Worker name',
@@ -114,6 +121,7 @@ if (args.includes('--help')) {
           installId,
           ownerEmail,
           ownerName,
+          publicContactEmail,
           workerName,
           origin,
           daily: choice === '1' ? 'existing' : choice === '2' ? 'guide' : 'off',
@@ -127,6 +135,8 @@ if (args.includes('--help')) {
       } else {
         lang = state.language;
         await assertManaged(root, state);
+        if (configuredContact !== undefined)
+          state = validateState({ ...state, publicContactEmail: configuredContact });
         console.log(
           say(
             '恢复本地安装进度；保留已创建的存储。',
@@ -139,7 +149,6 @@ if (args.includes('--help')) {
           {
             worker: state.workerName,
             origin: state.origin,
-            owner: state.ownerEmail,
             daily: state.daily,
           },
           null,
@@ -222,8 +231,8 @@ if (args.includes('--help')) {
         );
         console.log(
           say(
-            '创建两个 Web application OAuth 客户端并下载各自 JSON。登录客户端只用于 openid email；Health 客户端只用于以上三项只读范围。',
-            'Create two Web application OAuth clients and download their JSON files. The login client uses only openid email; the Health client uses only the three read scopes above.',
+            '创建两个 Web application OAuth 客户端并下载各自 JSON。登录客户端验证本人身份。Health 授权时，Google 也会验证本人身份，并请求以上三项健康数据只读权限。',
+            'Create two Web application OAuth clients and download their JSON files. The login client verifies the owner. During Health consent, Google also verifies the owner and requests the three Health read scopes above.',
           ),
         );
         console.log(
@@ -263,10 +272,8 @@ if (args.includes('--help')) {
         if (login.id === health.id) throw Error('Use two separate OAuth clients');
         console.log(
           say(
-            '稍后请在 Google 同意页选择 ' + current.ownerEmail + '，并同意全部三项只读权限。',
-            'On the Google consent page, choose ' +
-              current.ownerEmail +
-              ' and approve all three read-only scopes.',
+            '稍后请在 Google 同意页选择你配置的 Google 登录账户，并同意全部三项只读权限。',
+            'On the Google consent page, choose your configured Google login account and approve all three read-only scopes.',
           ),
         );
         return {

@@ -22,10 +22,16 @@ import { getOverview, dataStatusView, OverviewSchema } from '../../src/health/ov
 import { onboardingGuide } from '../../src/health/onboarding';
 import { buildServer } from '../../src/server';
 import type { HealthProvider, SleepLog } from '../../src/providers/types';
-import { getAccessToken } from '../../src/providers/google/oauth';
+import { getAccessToken, getHealthCacheScope } from '../../src/providers/google/oauth';
 import { GoogleClient } from '../../src/providers/google/client';
 
 const end = '2026-11-05';
+const cacheEnv = () =>
+  createMockEnv({
+    access_token: 'test-health-access',
+    refresh_token: 'test-health-refresh',
+    expires_at: '2000000000',
+  });
 const days = () => datesBetween('2026-10-02', end);
 function sleep(date: string, hours = 7, startHour = 0): SleepLog {
   const start = new Date(`${date}T00:00:00Z`);
@@ -222,9 +228,9 @@ describe('deterministic complete-day summaries', () => {
 
 describe('availability, freshness and recovery states', () => {
   it('rejects old cache data even when its stored expiry is incorrectly far in the future', async () => {
-    const env = createMockEnv();
+    const env = cacheEnv();
     await env.CACHE.put(
-      'health-cache:v2:old-envelope',
+      `health-cache:v3:${await getHealthCacheScope(env)}:old-envelope`,
       JSON.stringify({
         data: 'old',
         fetchedAt: new Date(Date.now() - 301000).toISOString(),
@@ -238,9 +244,9 @@ describe('availability, freshness and recovery states', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it('respects a shorter requested cache lifetime when reading an existing envelope', async () => {
-    const env = createMockEnv();
+    const env = cacheEnv();
     await env.CACHE.put(
-      'health-cache:v2:short-ttl',
+      `health-cache:v3:${await getHealthCacheScope(env)}:short-ttl`,
       JSON.stringify({
         data: 'old',
         fetchedAt: new Date(Date.now() - 61000).toISOString(),
@@ -374,7 +380,7 @@ describe('availability, freshness and recovery states', () => {
     });
   });
   it('performs a live authorization probe even for cache hits and stops on revoked access', async () => {
-    const env = createMockEnv(),
+    const env = cacheEnv(),
       provider = fakeProvider(),
       probe = vi.fn(ready);
     await getOverview(provider, env, end, probe);
@@ -390,17 +396,17 @@ describe('availability, freshness and recovery states', () => {
     expect(provider.getActivityTimeSeries).toHaveBeenCalledTimes(1);
   });
   it('does not turn cache failure into lost Health data', async () => {
-    const env = createMockEnv();
+    const env = cacheEnv();
     vi.mocked(env.CACHE.get).mockRejectedValue(Error('synthetic cache failure'));
     vi.mocked(env.CACHE.put).mockRejectedValue(Error('synthetic cache failure'));
     const result = await getOverview(fakeProvider(), env, end, ready);
     expect(result.metrics[0]!.recent.mean).toBe(200);
     expect(result.metrics[0]!.freshness?.cache_state).toBe('unavailable');
   });
-  it('refreshes expired cache envelopes without changing the original key namespace', async () => {
-    const env = createMockEnv();
+  it('refreshes expired cache envelopes for the current grant', async () => {
+    const env = cacheEnv();
     await env.CACHE.put(
-      'health-cache:v2:fixture',
+      `health-cache:v3:${await getHealthCacheScope(env)}:fixture`,
       JSON.stringify({
         data: 1,
         fetchedAt: '2026-11-06T10:00:00Z',
@@ -473,7 +479,7 @@ describe('first-use guide and MCP backwards compatibility', () => {
     expect(guide.data.authorization.code).toBe('authorization_required');
   });
   it('advertises new read-only tools while old tools/arguments and error envelopes still work', async () => {
-    const env = createMockEnv(),
+    const env = cacheEnv(),
       server = buildServer(env, { provider: fakeProvider(), probe: ready }),
       client = new Client({ name: 'compatibility-test', version: '1' }),
       [a, b] = InMemoryTransport.createLinkedPair();

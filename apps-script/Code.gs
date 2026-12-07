@@ -28,7 +28,7 @@ function install() {
   if (!existing.length) ScriptApp.newTrigger('syncDaily').timeBased().everyDays(1)
     .atHour(CONFIG.hour).nearMinute(0).inTimezone(CONFIG.timezone).create();
   console.log(JSON.stringify({version:APP_VERSION,status: result.status, timezone: CONFIG.timezone,
-    daily_time: '20:00 approximately, +/- 15 minutes', folder_url: result.folder_url,
+    daily_time: '20:00 approximately, +/- 15 minutes',
     trigger_count: ScriptApp.getProjectTriggers().filter(function(t) { return t.getHandlerFunction() === 'syncDaily'; }).length}));
 }
 
@@ -44,8 +44,9 @@ function syncDaily() {
     var identity = request_(HEALTH + 'identity');
     if (!identity.healthUserId) throw new Error('Google Account is not linked to Google Health.');
     folder = ensureFolder_();
-    var oldManifest = readStable_('manifestId');
-    var oldSnapshot = oldManifest ? request_('https://www.googleapis.com/drive/v3/files/' + oldManifest.snapshot.id + '?alt=media') : null;
+    requirePrivateArchiveItem_(folder);
+    var oldManifest = readStable_('manifestId', folder);
+    var oldSnapshot = oldManifest ? readArchiveFile_(oldManifest.snapshot.id, folder) : null;
     var since = oldSnapshot ? addDays_(today, -CONFIG.revisitDays) : addDays_(today, -CONFIG.initialDays);
     if (oldSnapshot && oldSnapshot.fetched_through_date < since) since = addDays_(oldSnapshot.fetched_through_date, -2);
     var until = addDays_(today, 1);
@@ -119,6 +120,7 @@ function syncDaily() {
       ]};
     // Immutable data generation, then ONE manifest pointer commit. A failed
     // upload leaves the previous complete generation readable.
+    requirePrivateArchiveItem_(folder);
     var snapshotFile = createFile_(folder, 'snapshot_' + runId + '.json', 'application/json', JSON.stringify(snapshot));
     var csvFile = createFile_(folder, 'daily_' + runId + '.csv', 'text/csv', csv_(merged, today, runId));
     var briefFile = createFile_(folder, 'brief_' + runId + '.md', 'text/markdown', brief_(snapshot));
@@ -138,7 +140,12 @@ function syncDaily() {
       last_success_utc:props.getProperty('lastSuccess') || null,
       message:e.httpCode ? e.message : String(e.message).slice(0,200)};
     if(e.diagnostics)status.diagnostics=e.diagnostics;
-    if (folder) { try { writeStable_('statusId',folder,'sync_status.json',status); } catch(ignore) {} }
+    if (folder && !e.archivePrivacyRejected) {
+      try {
+        requirePrivateArchiveItem_(folder);
+        writeStable_('statusId', folder, 'sync_status.json', status);
+      } catch (ignore) {}
+    }
     // Apps Script's trigger failure email handles notification; no Gmail scope.
     throw new Error(status.message);
   } finally { lock.releaseLock(); }
@@ -182,8 +189,42 @@ function ensureFolder_() {
   var folder=request_('https://www.googleapis.com/drive/v3/files','post',{name:'Health Assistant Live',mimeType:'application/vnd.google-apps.folder'});
   props.setProperty('folderId',folder.id);return folder.id;
 }
+function requirePrivateArchiveItem_(id, folder) {
+  var privateItem = false;
+  try {
+    if (typeof id !== 'string' || !id) throw new Error('Missing archive item');
+    var url = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id);
+    var item = request_(url + '?' + query_({
+      supportsAllDrives:true, fields:'mimeType,ownedByMe,shared,driveId,parents,trashed'
+    }));
+    var inArchive = folder ? Array.isArray(item.parents) && item.parents.indexOf(folder) !== -1
+      : item.mimeType === 'application/vnd.google-apps.folder';
+    if (item.ownedByMe === true && item.shared === false && !item.driveId && !item.trashed && inArchive) {
+      var permissions = pages_(function(token) {
+        var page = request_(url + '/permissions?' + query_({
+          supportsAllDrives:true, includePermissionsForView:'published', pageSize:100, pageToken:token,
+          fields:'nextPageToken,permissions(type,role,view)'
+        }));
+        if (!page || !Array.isArray(page.permissions) ||
+            (page.nextPageToken !== undefined && typeof page.nextPageToken !== 'string'))
+          throw new Error('Invalid Drive permission list');
+        return page;
+      }, 'permissions');
+      privateItem = permissions.length === 1 && !!permissions[0] &&
+        permissions[0].type === 'user' && permissions[0].role === 'owner' && !permissions[0].view;
+    }
+  } catch (ignore) {
+    // Never expose Drive identifiers or response contents in a trigger error.
+  }
+  if (!privateItem) {
+    var error = new Error('Archive privacy could not be verified. Use an owner-only folder and archive files in My Drive, then retry.');
+    error.archivePrivacyRejected = true;
+    throw error;
+  }
+}
 function createFile_(folder,name,mime,content) {
   var file=request_('https://www.googleapis.com/drive/v3/files','post',{name:name,mimeType:mime,parents:[folder]});
+  requirePrivateArchiveItem_(file.id, folder);
   updateContent_(file.id,mime,content);return {id:file.id,url:'https://drive.google.com/file/d/'+file.id+'/view',name:name};
 }
 function updateContent_(id,mime,content) {
@@ -215,10 +256,17 @@ function apiError_(code,text,url,method){
   e.scopeDenied=diag.reasons.some(function(r){return r==='MISSING_OAUTH_SCOPE'||r==='ACCESS_TOKEN_SCOPE_INSUFFICIENT'||r==='insufficientPermissions';});
   return e;
 }
-function readStable_(key) {var id=PropertiesService.getScriptProperties().getProperty(key);
-  return id?request_('https://www.googleapis.com/drive/v3/files/'+id+'?alt=media'):null;}
+function readArchiveFile_(id, folder) {
+  requirePrivateArchiveItem_(id, folder);
+  return request_('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '?alt=media');
+}
+function readStable_(key, folder) {var id=PropertiesService.getScriptProperties().getProperty(key);
+  return id?readArchiveFile_(id, folder):null;}
 function writeStable_(key,folder,name,object) {var props=PropertiesService.getScriptProperties(),id=props.getProperty(key),s=JSON.stringify(object);
-  if(id)updateContent_(id,'application/json',s);else{var f=createFile_(folder,name,'application/json',s);props.setProperty(key,f.id);}}
+  if (id) {
+    requirePrivateArchiveItem_(id, folder);
+    updateContent_(id,'application/json',s);
+  } else {var f=createFile_(folder,name,'application/json',s);props.setProperty(key,f.id);}}
 function numeric_(x){if(x===null||x===undefined||x==='')return null;var n=Number(x);return isFinite(n)?n:null;}
 function median_(values){var a=values.slice().sort(function(x,y){return x-y;}),n=a.length;return n?n%2?a[(n-1)/2]:(a[n/2-1]+a[n/2])/2:null;}
 function addDays_(day,n){var d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);}

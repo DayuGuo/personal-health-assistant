@@ -18,14 +18,14 @@ The wizard handles account lookup, two KV namespaces, templates, deployment and 
 
 ## Google handoff
 
-Guide one console task at a time at the URLs printed by the wizard. With browser access and task authorization, perform routine configuration yourself and let the owner make identity/consent decisions. Enable Health API, configure External consent and the three exact health read scopes from `SETUP.md`. Verify Production status and applicable requirements. Production is not verification approval and is not a promise of permanent authorization.
+Guide one console task at a time at the URLs printed by the wizard. With browser access and task authorization, perform routine configuration yourself and let the owner make identity/consent decisions. Enable Health API and configure External consent for Google account verification (`openid email`) and the three exact Health read scopes from `SETUP.md`. Verify Production status and applicable requirements. Production is not verification approval and is not a promise of permanent authorization.
 
 The two **Web application** clients must remain separate:
 
 | Client | Callback | Purpose |
 | --- | --- | --- |
 | Login | `https://OWNER_HOST/login/callback` | `openid email`, verifies the owner |
-| Health | `http://127.0.0.1:8787/oauth/callback` | Activity/fitness, measurements, sleep read-only scopes |
+| Health | `http://127.0.0.1:8787/oauth/callback` | Verifies the same owner at consent and reads activity/fitness, measurements and sleep with a Health-only access token |
 
 Use the exact real HTTPS origin selected for this installation. Ask for the downloaded JSON **file path**, never pasted JSON or secrets. The wizard validates and reads the file locally, stores Worker Secrets and the Health token bundle, and performs an actual refresh/read check. Do not print file contents while helping with a path error. For an unverified-app warning, explain whose application is requesting which access, and let the owner decide; do not click through personal consent automatically.
 

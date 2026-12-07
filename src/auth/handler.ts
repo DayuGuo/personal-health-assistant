@@ -1,10 +1,9 @@
 import { AuthorizationError, authorizationErrorRedirect } from '@cloudflare/workers-oauth-provider';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { Env } from '../env';
-const keys = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
-export const escape = (s: string) => s.replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
-import { verifyOwner as owner } from './security';
 import { allowedClient } from './clients';
+import { verifyGoogleOwner } from './security';
+
+export const escape = (s: string) => s.replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
 export const defaultHandler = {
   async fetch(req: Request, env: Env): Promise<Response> {
     const u = new URL(req.url),
@@ -94,12 +93,11 @@ export const defaultHandler = {
         if (!response.ok) throw new Error('Identity verification failed');
         const token = (await response.json()) as { id_token?: string };
         if (!token.id_token) throw new Error('Missing identity token');
-        const { payload } = await jwtVerify(token.id_token, keys, {
-          issuer: ['https://accounts.google.com', 'accounts.google.com'],
-          audience: env.LOGIN_CLIENT_ID,
-          algorithms: ['RS256'],
+        const identity = await verifyGoogleOwner(token.id_token, {
+          clientId: env.LOGIN_CLIENT_ID,
+          ownerEmail: env.OWNER_EMAIL,
+          nonce: tx.data.nonce,
         });
-        const identity = owner(payload, env, tx.data.nonce);
         const grant = await oauth.completeAuthorization({
           request: tx.request,
           userId: identity.userId,

@@ -8,6 +8,7 @@ export interface SetupState {
   workerName: string;
   ownerEmail: string;
   ownerName: string;
+  publicContactEmail?: string;
   origin: string;
   accountId?: string;
   authId?: string;
@@ -27,12 +28,16 @@ export interface Clients {
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
 }
+const EMAIL = /^[a-z0-9][a-z0-9._+-]*@[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}$/i;
 export function validateState(value: SetupState): SetupState {
+  if (value.publicContactEmail !== undefined && typeof value.publicContactEmail !== 'string')
+    throw Error('Invalid public contact email');
   const s = {
     ...value,
     origin: publicOrigin(value.origin),
     ownerEmail: value.ownerEmail.trim().toLowerCase(),
     ownerName: value.ownerName.trim(),
+    publicContactEmail: value.publicContactEmail?.trim() || undefined,
   };
   if (
     s.version !== 1 ||
@@ -43,8 +48,14 @@ export function validateState(value: SetupState): SetupState {
     throw Error('Invalid installer state');
   if (!/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(s.workerName))
     throw Error('Worker name: 2-63 lowercase letters, digits or hyphens');
-  if (!/^[a-z0-9][a-z0-9._+-]*@[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}$/.test(s.ownerEmail))
-    throw Error('Invalid owner email');
+  if (!EMAIL.test(s.ownerEmail)) throw Error('Invalid owner email');
+  if (s.publicContactEmail) {
+    if (!EMAIL.test(s.publicContactEmail)) throw Error('Invalid public contact email');
+    if (s.publicContactEmail.toLowerCase() === s.ownerEmail)
+      throw Error(
+        'Invalid public contact email: use an address different from the owner Google login',
+      );
+  }
   if (!s.ownerName || s.ownerName.length > 80 || /[\r\n\u0000-\u001f]/.test(s.ownerName))
     throw Error('Invalid public owner name');
   if (!/^[a-f0-9]{12}$/.test(s.installId)) throw Error('Invalid installation ID');

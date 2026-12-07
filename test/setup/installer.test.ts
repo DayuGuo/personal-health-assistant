@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile, cp, stat } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import {
   assertManaged,
   assertUnusedHostname,
@@ -186,7 +187,7 @@ describe('portable and non-destructive installation', () => {
     expect(config).not.toMatch(/anotherdayu|owner@example\.com/);
     const html = await readFile(join(root, '.setup/site/privacy/index.html'), 'utf8');
     expect(html).toContain('Owner &#60;test&#62;');
-    expect(html).toContain('owner@sample.org');
+    expect(html).not.toContain('owner@sample.org');
     expect(html).not.toContain('{{');
     const current = await loadState(root);
     expect(current?.healthVerifiedAt).toBeTruthy();
@@ -325,29 +326,57 @@ describe('portable and non-destructive installation', () => {
   });
 });
 describe('offline grant validation and temporary credential handling', () => {
+  const consentScope = ['openid', 'https://www.googleapis.com/auth/userinfo.email', ...HEALTH_SCOPES].join(' ');
+  const authorization = {
+    code: 'synthetic-code',
+    verifier: 'synthetic-verifier',
+    redirect: 'http://127.0.0.1:8787/oauth/callback',
+    nonce: 'synthetic-nonce',
+    ownerEmail: state().ownerEmail,
+  };
+  const signingKey = generateKeyPair('RS256');
+  const keyId = 'health-installer-test-key';
+  async function googleJwks() {
+    const { publicKey } = await signingKey;
+    return Response.json({ keys: [{ ...(await exportJWK(publicKey)), kid: keyId }] });
+  }
+  async function googleIdToken(nonce: string, email: string, emailVerified: boolean) {
+    const { privateKey } = await signingKey;
+    return new SignJWT({ nonce, email, email_verified: emailVerified })
+      .setProtectedHeader({ alg: 'RS256', kid: keyId })
+      .setIssuer('https://accounts.google.com')
+      .setAudience(clients.GOOGLE_CLIENT_ID)
+      .setSubject('synthetic-owner-subject')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(privateKey);
+  }
   it('performs an actual refresh and retains a rotated refresh token', async () => {
-    const fetcher = vi
-      .fn()
-      .mockResolvedValueOnce(
-        Response.json({ refresh_token: 'synthetic-first', scope: HEALTH_SCOPES.join(' ') }),
-      )
-      .mockResolvedValueOnce(
-        Response.json({
-          access_token: 'synthetic-access',
-          refresh_token: 'synthetic-rotated',
-          expires_in: 3600,
-        }),
-      );
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new URL(String(input)).hostname === 'www.googleapis.com') return googleJwks();
+      const body = init?.body as URLSearchParams;
+      if (body.get('grant_type') === 'authorization_code')
+        return Response.json({
+          access_token: 'synthetic-mixed-access',
+          refresh_token: 'synthetic-first',
+          scope: consentScope,
+          id_token: await googleIdToken(authorization.nonce, authorization.ownerEmail, true),
+        });
+      expect(body.get('grant_type')).toBe('refresh_token');
+      expect(body.get('scope')).toBe(HEALTH_SCOPES.join(' '));
+      return Response.json({
+        access_token: 'synthetic-health-only-access',
+        refresh_token: 'synthetic-rotated',
+        expires_in: 3600,
+      });
+    });
     vi.stubGlobal('fetch', fetcher);
-    const value = await exchangeAndRefresh(
-      clients,
-      'synthetic-code',
-      'synthetic-verifier',
-      'http://127.0.0.1:8787/oauth/callback',
-    );
-    expect(value.refreshToken).toBe('synthetic-rotated');
-    const body = fetcher.mock.calls[1]![1].body as URLSearchParams;
-    expect(body.get('grant_type')).toBe('refresh_token');
+    const value = await exchangeAndRefresh(clients, authorization);
+    expect(value).toMatchObject({
+      accessToken: 'synthetic-health-only-access',
+      refreshToken: 'synthetic-rotated',
+      scope: HEALTH_SCOPES.join(' '),
+    });
   });
   it('does not accept a partially granted Health consent', async () => {
     const fetcher = vi
@@ -356,10 +385,23 @@ describe('offline grant validation and temporary credential handling', () => {
         Response.json({ refresh_token: 'synthetic-first', scope: HEALTH_SCOPES[0] }),
       );
     vi.stubGlobal('fetch', fetcher);
-    await expect(exchangeAndRefresh(clients, 'code', 'verifier', 'callback')).rejects.toThrow(
-      /all three/,
-    );
+    await expect(exchangeAndRefresh(clients, authorization)).rejects.toThrow(/all three/);
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('rejects a refresh response that still contains account identity scopes', async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (new URL(String(input)).hostname === 'www.googleapis.com') return googleJwks();
+      const body = init?.body as URLSearchParams;
+      if (body.get('grant_type') === 'authorization_code')
+        return Response.json({
+          refresh_token: 'synthetic-grant',
+          scope: consentScope,
+          id_token: await googleIdToken(authorization.nonce, authorization.ownerEmail, true),
+        });
+      return Response.json({ access_token: 'synthetic-mixed-access', scope: consentScope, expires_in: 3600 });
+    });
+    vi.stubGlobal('fetch', fetcher);
+    await expect(exchangeAndRefresh(clients, authorization)).rejects.toThrow(/Unexpected Health scopes/);
   });
   it('uses a mode-0600 token file and removes it even when upload fails', async () => {
     let path = '';
@@ -395,6 +437,7 @@ describe('offline grant validation and temporary credential handling', () => {
     const target = new URL(auth.headers.get('location')!);
     expect(target.searchParams.get('code_challenge_method')).toBe('S256');
     expect(target.searchParams.get('login_hint')).toBe(state().ownerEmail);
+    expect(target.searchParams.get('scope')).toBe(['openid', 'email', ...HEALTH_SCOPES].join(' '));
     const bad = await nativeFetch(
       'http://127.0.0.1:8787/oauth/callback?state=wrong&code=synthetic',
     );
@@ -413,19 +456,33 @@ describe('offline grant validation and temporary credential handling', () => {
     expect(await pending).toBeInstanceOf(Error);
     expect(google).not.toHaveBeenCalled();
   });
-  it('completes a real local callback with synthetic Google responses and stores only after verification', async () => {
+  it.each([
+    { identity: 'the verified owner', email: 'OWNER@sample.org', verified: true, succeeds: true },
+    { identity: 'another Google account', email: 'another@example.org', verified: true, succeeds: false },
+    { identity: 'an unverified owner', email: 'owner@sample.org', verified: false, succeeds: false },
+  ])('checks $identity before Health reads or credential writes', async ({ email, verified, succeeds }) => {
     const nativeFetch = globalThis.fetch;
     let exchanges = 0;
-    const google = vi.fn(async (input: RequestInfo | URL) => {
+    let healthReads = 0;
+    let nonce = '';
+    const google = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
+      if (url.hostname === 'www.googleapis.com') return googleJwks();
       if (url.hostname === 'oauth2.googleapis.com') {
         exchanges++;
         return Response.json(
           exchanges === 1
-            ? { refresh_token: 'synthetic-grant', scope: HEALTH_SCOPES.join(' ') }
+            ? {
+                access_token: 'synthetic-mixed-access',
+                refresh_token: 'synthetic-grant',
+                scope: consentScope,
+                id_token: await googleIdToken(nonce, email, verified),
+              }
             : { access_token: 'synthetic-access', expires_in: 3600 },
         );
       }
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer synthetic-access');
+      healthReads++;
       return Response.json(
         url.pathname.endsWith('/identity') ? { healthUserId: 'synthetic-identity' } : {},
       );
@@ -435,8 +492,10 @@ describe('offline grant validation and temporary credential handling', () => {
     const ready = new Promise<void>((ok) => {
       opened = ok;
     });
-    const run: Runner = vi.fn(async (args) => {
-      expect(args).toContain('health:token-bundle');
+    const run = vi.fn<Runner>(async (args, input) => {
+      expect(healthReads).toBeGreaterThan(0);
+      if (args[0] === 'secret') expect(JSON.parse(input!)).toEqual(clients);
+      else expect(args).toContain('health:token-bundle');
       return { code: 0, stdout: '', stderr: '' };
     });
     const pending = authorizeHealth({
@@ -450,6 +509,7 @@ describe('offline grant validation and temporary credential handling', () => {
     await ready;
     const auth = await nativeFetch('http://127.0.0.1:8787/auth', { redirect: 'manual' });
     const target = new URL(auth.headers.get('location')!);
+    nonce = target.searchParams.get('nonce')!;
     const callback = new URL('http://127.0.0.1:8787/oauth/callback');
     callback.search = new URLSearchParams({
       state: target.searchParams.get('state')!,
@@ -457,12 +517,21 @@ describe('offline grant validation and temporary credential handling', () => {
     }).toString();
     const response = await nativeFetch(callback);
     const outcome = await pending;
+    if (!succeeds) {
+      expect(response.status).toBe(400);
+      expect(outcome).toBeInstanceOf(Error);
+      expect(await response.text()).not.toContain(email);
+      expect(healthReads).toBe(0);
+      expect(exchanges).toBe(1);
+      expect(run).not.toHaveBeenCalled();
+      return;
+    }
     if (outcome instanceof Error) throw outcome;
     expect(response.status).toBe(200);
     expect(await response.text()).not.toContain('synthetic-access');
     expect(outcome).toHaveLength(5);
     expect(outcome.every((p) => p.ok)).toBe(true);
     expect(exchanges).toBe(2);
-    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls.map(([args]) => args.slice(0, 2))).toEqual([['secret', 'bulk'], ['kv', 'key']]);
   });
 });

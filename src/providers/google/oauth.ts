@@ -36,18 +36,27 @@ async function read(env: Env) {
   validateScopes(t.data.scope);
   return t.data;
 }
+export async function getHealthCacheScope(env: Env): Promise<string> {
+  const { clientId, refreshToken } = await read(env);
+  const grant = new TextEncoder().encode(JSON.stringify([clientId, refreshToken]));
+  const digest = await crypto.subtle.digest('SHA-256', grant);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
 export async function refreshTokens(env: Env, refreshToken: string): Promise<TokenBundle> {
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET)
-    throw new FitbitAuthError('Google client configuration missing.', 'configuration_error');
+  const old = await read(env);
+  if (old.refreshToken !== refreshToken)
+    throw new FitbitAuthError('Google Health authorization changed. Retry the request.');
   const r = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'refresh_token',
       refresh_token: refreshToken,
-      client_id: env.GOOGLE_CLIENT_ID,
+      client_id: old.clientId,
       client_secret: env.GOOGLE_CLIENT_SECRET,
+      scope: old.scope,
     }),
+    redirect: 'error',
     signal: env.REQUEST_ABORT_SIGNAL,
   });
   if (r.status === 429) throw new FitbitRateLimitError(Number(r.headers.get('Retry-After')) || 60);
@@ -76,16 +85,17 @@ export async function refreshTokens(env: Env, refreshToken: string): Promise<Tok
     })
     .safeParse(await r.json());
   if (!b.success) throw new FitbitAuthError('Invalid token response.', 'invalid_response');
-  const old = await read(env);
-  const scope = b.data.scope || old.scope;
+  const scope = b.data.scope ?? old.scope;
   validateScopes(scope);
   const t = {
+    ...old,
     accessToken: b.data.access_token,
     refreshToken: b.data.refresh_token || refreshToken,
     expiresAt: Math.floor(Date.now() / 1000) + b.data.expires_in,
-    clientId: env.GOOGLE_CLIENT_ID,
     scope,
   };
+  if ((await read(env)).refreshToken !== refreshToken)
+    throw new FitbitAuthError('Google Health authorization changed. Retry the request.');
   await env.TOKENS.put(KEY, JSON.stringify(t));
   return t;
 }
