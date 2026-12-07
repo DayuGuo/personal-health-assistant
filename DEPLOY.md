@@ -33,7 +33,7 @@ pnpm run deploy
 
 配置和 Secrets 已在本地和 Cloudflare 就绪后，最后一条会更新实际服务。本仓库没有自动 GitHub 部署。`pnpm run deploy` 会为向导管理的部署重新渲染站点，并检查公开页面有没有未渲染的模板或配置中的 Google 登录邮箱。手动管理的部署继续使用现有静态文件。请在部署前从这些公开页面移除 Google 登录邮箱，如需公开联系地址，请使用独立邮箱。
 
-默认隐藏公开联系邮箱。已有向导部署升级后，运行 `pnpm run deploy` 即可更新旧页面。要另行公开联系地址，在原安装目录运行 `PUBLIC_CONTACT_EMAIL=contact@example.org pnpm run setup` 保存独立邮箱，然后部署。要移除联系地址，将 `PUBLIC_CONTACT_EMAIL` 设为空后再执行这两步。
+默认隐藏公开联系邮箱，并关闭 Worker 的公开版本预览地址，避免旧网页仍可访问。手动部署请在 Wrangler 配置的顶层设置 `preview_urls = false`。已有向导部署升级后，运行 `pnpm run deploy` 即可更新旧页面。要另行公开联系地址，在原安装目录运行 `PUBLIC_CONTACT_EMAIL=contact@example.org pnpm run setup` 保存独立邮箱，然后部署。要移除联系地址，将 `PUBLIC_CONTACT_EMAIL` 设为空后再执行这两步。
 
 安装验证分三层：
 
@@ -63,7 +63,7 @@ The wizard refuses occupied Worker names and resolving custom hostnames before c
 
 After setup, update your deployment with typecheck, tests, a Wrangler dry run, then `pnpm run deploy` (commands above). The final command updates the real service and requires existing configuration and Secrets. No automatic GitHub deployment is enabled. `pnpm run deploy` re-renders the site for wizard-managed installations and checks public pages for unrendered templates and the configured Google login address. Manual deployments continue to use their existing assets. Before deploying, remove the login address from those pages and use a separate alias if you want to publish a contact.
 
-Public contact links are hidden by default. For an existing wizard-managed installation, run `pnpm run deploy` to replace the old pages. To publish a separate contact address, run `PUBLIC_CONTACT_EMAIL=contact@example.org pnpm run setup` from that installation's directory, then deploy. To remove the address, set `PUBLIC_CONTACT_EMAIL` to an empty value and repeat those two steps.
+Public contact links and public Worker version URLs are disabled by default. For manual deployments, set top-level `preview_urls = false` in Wrangler to keep superseded pages private. For an existing wizard-managed installation, run `pnpm run deploy` to replace the old pages. To publish a separate contact address, run `PUBLIC_CONTACT_EMAIL=contact@example.org pnpm run setup` from that installation's directory, then deploy. To remove the address, set `PUBLIC_CONTACT_EMAIL` to an empty value and repeat those two steps.
 
 Verification has three layers: public HTTPS/pages/protected MCP and matching OAuth/CIMD; owner consent plus real token refresh and five status-only Health probes; then personal ChatGPT plugin installation/connection and an actual dot tool call with record dates/freshness.
 

@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertManaged, loadState } from './setup/install';
+import { assertManaged, loadState, saveState } from './setup/install';
 import { renderSite, sitePages } from './setup/site';
 
 export async function checkDeploy(root = process.cwd()): Promise<void> {
@@ -35,6 +35,9 @@ export async function prepareDeploy(root = process.cwd()): Promise<void> {
   const state = await loadState(root);
   if (state) {
     await assertManaged(root, state);
+    const config = await readFile(resolve(root, 'wrangler.toml'), 'utf8');
+    // Older managed configurations left version URLs on, exposing superseded assets.
+    if (!/^preview_urls\s*=\s*false\s*$/m.test(config)) await saveState(root, state);
     await renderSite(root, state);
   }
   await checkDeploy(root);

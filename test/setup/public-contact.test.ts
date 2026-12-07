@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { cp, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -90,6 +91,23 @@ describe('public contact information', () => {
 
     expect(await readFile(privacy, 'utf8')).not.toContain(ownerEmail);
     expect(await readFile(configPath, 'utf8')).toBe(savedConfig);
+  });
+
+  it('turns off public version URLs when updating a legacy managed site', async () => {
+    const root = await siteFixture();
+    const legacy = { ...state };
+    await saveState(root, legacy);
+    const configPath = join(root, 'wrangler.toml');
+    const previous = (await readFile(configPath, 'utf8')).replace('preview_urls = false\n', '');
+    legacy.configHash = createHash('sha256').update(previous).digest('hex');
+    await writeFile(configPath, previous);
+    await writeFile(join(root, '.setup/state.json'), JSON.stringify(legacy));
+
+    await prepareDeploy(root);
+    expect(await readFile(configPath, 'utf8')).toBe(
+      previous.replace('workers_dev = true\n', 'workers_dev = true\npreview_urls = false\n'),
+    );
+    await expect(prepareDeploy(root)).resolves.toBeUndefined();
   });
 
   it('uses existing manually managed pages without regenerating them', async () => {
